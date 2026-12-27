@@ -39,7 +39,9 @@ jobs:
       - name: Test the app
         run: |
           npx electron-vite build
-          for t in access-check clients messages texts update-check; do echo "== $t"; node --no-warnings scripts/$t.mjs "$RUNNER_TEMP/tests" || exit 1; done
+          bad=""
+          for t in access-check clients messages texts update-check; do echo "== $t"; node --no-warnings scripts/$t.mjs "$RUNNER_TEMP/tests" || bad="$bad $t"; done
+          if [ -n "$bad" ]; then echo "Failed:$bad"; exit 1; fi
       - name: Make the installer
         env:
           CSC_LINK: ${{ matrix.os == 'macos-latest' && secrets.MAC_CERTIFICATE || secrets.WINDOWS_CERTIFICATE }}
