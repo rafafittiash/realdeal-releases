@@ -1,0 +1,77 @@
+# Lives in the public realdeal-releases project. Builds RealDeal for Windows and Mac whenever the version in the private project goes up,
+# tests it on both, and publishes the installers that people download and that installed copies update from.
+name: Build RealDeal
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
+permissions: { contents: write }
+concurrency: { group: build }
+env: { CODE: rafafittiash/realdeal }
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs: { version: '${{ steps.v.outputs.version }}', fresh: '${{ steps.v.outputs.fresh }}', commit: '${{ steps.v.outputs.commit }}' }
+    steps:
+      - uses: actions/checkout@v7
+        with: { repository: '${{ env.CODE }}', ssh-key: '${{ secrets.CODE_KEY }}', persist-credentials: false }
+      - id: v
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          V=$(node -p "require('./package.json').version")
+          echo "version=$V" >> "$GITHUB_OUTPUT"; echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if gh release view "v$V" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "fresh=no" >> "$GITHUB_OUTPUT"; else echo "fresh=yes" >> "$GITHUB_OUTPUT"; fi
+  build:
+    needs: check
+    if: needs.check.outputs.fresh == 'yes'
+    strategy: { fail-fast: true, matrix: { os: [windows-latest, macos-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v7
+        with: { repository: '${{ env.CODE }}', ref: '${{ needs.check.outputs.commit }}', ssh-key: '${{ secrets.CODE_KEY }}', persist-credentials: false }
+      - uses: actions/setup-node@v7
+        with: { node-version: 26, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck && npm test
+      - name: Test the app
+        run: |
+          npx electron-vite build
+          for t in clients messages texts update-check; do echo "== $t"; node --no-warnings scripts/$t.mjs "$RUNNER_TEMP/tests" || exit 1; done
+      - name: Make the installer
+        env:
+          CSC_LINK: ${{ matrix.os == 'macos-latest' && secrets.MAC_CERTIFICATE || secrets.WINDOWS_CERTIFICATE }}
+          CSC_KEY_PASSWORD: ${{ matrix.os == 'macos-latest' && secrets.MAC_CERTIFICATE_PASSWORD || secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          # Without certificates the installers still work, but Windows and macOS warn the person the first time.
+          if [ -z "$CSC_LINK" ]; then unset CSC_LINK CSC_KEY_PASSWORD; fi
+          if [ -z "$APPLE_ID" ]; then unset APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; fi
+          if [ "$RUNNER_OS" = macOS ]; then
+            if [ -n "$CSC_LINK" ]; then npx electron-builder --mac --publish never; else npx electron-builder --mac --publish never -c.mac.identity=- -c.mac.notarize=false; fi
+          else npx electron-builder --win --publish never; fi
+      - name: Open the finished Mac app once
+        if: matrix.os == 'macos-latest'
+        run: |
+          codesign --verify --deep --strict release/mac-universal/RealDeal.app
+          release/mac-universal/RealDeal.app/Contents/MacOS/RealDeal & sleep 12; kill -0 $! && kill $!
+      - uses: actions/upload-artifact@v7
+        with: { name: '${{ matrix.os }}', if-no-files-found: error, retention-days: 3, path: "release/*.exe\nrelease/*.dmg\nrelease/*.zip\nrelease/*.blockmap\nrelease/latest*.yml" }
+      - if: matrix.os == 'windows-latest'
+        uses: actions/upload-artifact@v7
+        with: { name: notes, path: distribution/notes.md, retention-days: 3 }
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { path: files, merge-multiple: true }
+      - env: { GH_TOKEN: '${{ github.token }}', V: '${{ needs.check.outputs.version }}' }
+        # Everything is uploaded to a draft first, so nobody is offered a half-published version.
+        run: |
+          cd files && ls -la && test -f latest.yml && test -f latest-mac.yml
+          gh release create "v$V" -R "$GITHUB_REPOSITORY" --draft --title "RealDeal $V" --notes-file notes.md ./*.exe ./*.dmg ./*.zip ./*.blockmap ./latest.yml ./latest-mac.yml
+          gh release edit "v$V" -R "$GITHUB_REPOSITORY" --draft=false --latest
