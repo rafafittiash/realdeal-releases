@@ -40,7 +40,7 @@ jobs:
         run: |
           npx electron-vite build
           bad=""
-          for t in access-check about control clients designs table messages texts update-check; do echo "== $t"; node --no-warnings scripts/$t.mjs "$RUNNER_TEMP/tests" || bad="$bad $t"; done
+          for t in access-check about attach calendar control clients designs table messages texts update-check; do echo "== $t"; node --no-warnings scripts/$t.mjs "$RUNNER_TEMP/tests" || bad="$bad $t"; done
           if [ -n "$bad" ]; then echo "Failed:$bad"; exit 1; fi
       - name: Make the installer
         env:
